@@ -619,6 +619,32 @@ void cmd_boot(const char *arg, void *data, unsigned sz)
 #define CMDLINE_TMP_CONCAT_SIZE 100     //only for string concat, 100 bytes is enough
 	char cmdline_tmpbuf[CMDLINE_TMP_CONCAT_SIZE];
 
+#if defined(ARQOS_LOADER)
+	/* arqOS images go to the arqOS loader (arqos.c), which places their device tree; refused
+	 * ones are reported here rather than started the MediaTek way */
+	{
+		extern int arqos_image_marked(const void *img, uint32_t size);
+		extern const char *arqos_check_image(const void *img, uint32_t size);
+		extern int arqos_boot_image(void *img, uint32_t size);
+		if (arqos_image_marked(data, sz)) {
+			const char *why = arqos_check_image(data, sz);
+			/* the menu's fastboot channel runs beside the emulator: start kernels from the
+			 * plain bootloader only (SELECT + START + R, or fastboot reboot-bootloader) */
+			if (!why && g_boot_mode != FASTBOOT)
+				why = "arqOS images boot from the plain bootloader, not the menu";
+			if (why) {
+				fastboot_fail(why);
+				return;
+			}
+			fastboot_okay("");
+			udc_stop();
+			timer_cancel(&wdt_timer);
+			mtk_wdt_restart();
+			arqos_boot_image(data, sz);
+			return;		/* not reached */
+		}
+	}
+#endif
 	boot_hdr = (struct bootimg_hdr *)malloc(sizeof(struct bootimg_hdr));
 
 	if (!boot_hdr) {

@@ -25,6 +25,14 @@ OBJS += \
 	$(LOCAL_DIR)/bootargs.o \
 	$(LOCAL_DIR)/fdt_op.o
 
+# the arqOS loader (arqos.c): arqOS images from fastboot boot or the microSD card
+ifeq ($(ARQOS_LOADER),yes)
+OBJS += \
+	$(LOCAL_DIR)/arqos.o \
+	$(LOCAL_DIR)/arqos_fs.o
+DEFINES += ARQOS_LOADER
+endif
+
 ifeq ($(FASTBOOT_PARALLEL_DOWNLOAD),yes)
 OBJS += \
 	$(LOCAL_DIR)/mtransfer/bulk_process.o \

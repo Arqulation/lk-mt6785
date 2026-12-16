@@ -3704,6 +3704,9 @@ void gba_menu_fastboot_register(void)
 	fastboot_register("upload", cmd_upload, 1, 0);              /* fastboot get_staged <file> */
 	fastboot_register("oem upstat", cmd_upstat, 1, 0);          /* dump the displayed frame (game buffer or fb), /step */
 	fastboot_register("oem mode", cmd_mode, 1, 0);
+#if defined(ARQOS_LOADER)
+	{ extern void arqos_register_cmds(void); arqos_register_cmds(); }  /* arqos.c: oem arqos */
+#endif
 	fastboot_register("oem echo:", cmd_echo, 1, 0);         /* host resync: the token back */
 	fastboot_register("oem launch:", cmd_launch, 1, 0);     /* a game by console and name */
 	fastboot_register("oem nes", cmd_nes, 1, 0);            /* the NES session: core, game, picture, sound */          /* bootloader vs emulator channel, menu/game state */

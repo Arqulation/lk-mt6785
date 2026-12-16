@@ -1870,15 +1870,19 @@ int boot_linux_from_storage(void)
 		 * (GPIO81) drops into fastboot so the device is always recoverable over USB without the
 		 * SP Flash Tool. */
 		int kpa_skip_emu = 0;
+#if defined(ARQOS_LOADER)
+		int kpa_arqos = 0;	/* SELECT + START + L (GPIO92): arqOS from the card */
+#endif
 		{
 			extern S32 mt_get_gpio_in(u32 pin);
 			extern S32 mt_set_gpio_mode(u32 pin, u32 mode);
 			extern S32 mt_set_gpio_dir(u32 pin, u32 dir);
 			extern S32 mt_set_gpio_pull_enable(u32 pin, u32 en);
 			extern S32 mt_set_gpio_pull_select(u32 pin, u32 sel);
-			const u32 pins[3] = { 91u | 0x80000000u, 90u | 0x80000000u, 81u | 0x80000000u };
+			const u32 pins[4] = { 91u | 0x80000000u, 90u | 0x80000000u, 81u | 0x80000000u,
+					      92u | 0x80000000u };
 			int i;
-			for (i = 0; i < 3; i++) {
+			for (i = 0; i < 4; i++) {
 				mt_set_gpio_mode(pins[i], 0); mt_set_gpio_dir(pins[i], 0);
 				mt_set_gpio_pull_enable(pins[i], 1); mt_set_gpio_pull_select(pins[i], 1);
 			}
@@ -1886,12 +1890,25 @@ int boot_linux_from_storage(void)
 				if (mt_get_gpio_in(pins[2]) == 0) {
 					dprintf(CRITICAL, "[KPA] SELECT+START+R held at boot: fastboot\n");
 					g_boot_mode = FASTBOOT;
+#if defined(ARQOS_LOADER)
+				} else if (mt_get_gpio_in(pins[3]) == 0) {
+					dprintf(CRITICAL, "[KPA] SELECT+START+L held at boot: arqOS\n");
+					kpa_arqos = 1;
+#endif
 				} else {
 					dprintf(CRITICAL, "[KPA] SELECT+START held at boot: Android\n");
 					kpa_skip_emu = 1;
 				}
 			}
 		}
+#if defined(ARQOS_LOADER)
+		if (kpa_arqos) {
+			/* arqos.c; it returns only when the card has no image it can start, and the boot
+			 * goes on to the menu as if the buttons had not been held */
+			extern int arqos_boot_from_sd(void);
+			arqos_boot_from_sd();
+		}
+#endif
 		if (g_boot_mode != FASTBOOT && !kpa_skip_emu && ayaneo_gba_sd_boot() >= 0)
 #elif defined(KONKR_BLOCK)
 		/* The Konkr Pocket Block, the same combos with its own pins (active low, pulled up as the

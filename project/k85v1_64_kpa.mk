@@ -30,5 +30,9 @@ DEFINES += CONFIG_MTK_USB_UNIQUE_SERIAL
 MTK_LCM_PHYSICAL_ROTATION = 90
 CUSTOM_LK_LCM="st7123p_hd640_boe_dsi_vdo"
 
+# The arqOS loader (app/mt_boot/arqos.c): an arqOS boot image from fastboot boot, or from
+# /arqos/boot.img on the microSD card (FAT, exFAT or ext2/3/4) with SELECT + START + L at power on.
+ARQOS_LOADER := yes
+
 # 960x640 logo set (landscape sources, rotated at draw time like the stock set).
 BOOT_LOGO := kpa

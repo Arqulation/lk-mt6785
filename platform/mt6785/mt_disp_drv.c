@@ -812,3 +812,6 @@ void video_set_lut(unsigned int index,  /* color number */
 #endif  // CONFIG_CFB_CONSOLE
 
 #include "../common/pico/pico_disp_tail.inc"
+#if defined(ARQOS_LOADER)
+#include "arqos_disp.inc"	/* arqOS loader: the frame buffer handover */
+#endif

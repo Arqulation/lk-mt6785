@@ -21,6 +21,9 @@ Supported consoles:
 - **AYANEO Pocket Air Mini**: the original port of this LK, see
   [documentation/pocket-air-mini](documentation/pocket-air-mini/README.md).
 
+This `arqos` branch also carries the arqOS loader, which starts a mainline Linux image (arqOS)
+from USB or the microSD card: see [documentation/arqos.md](documentation/arqos.md).
+
 ## What makes it different
 
 GammaOS Pico isn't an app on top of Android or a Linux distro. It runs inside the console's
