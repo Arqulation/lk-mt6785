@@ -546,6 +546,38 @@ static void cmd_arqos(const char *arg, void *data, unsigned sz)
 	fastboot_okay("");
 }
 
+/* oem arqos-slot: the A/B record in misc, before and after keeping the active slot */
+static void dump_misc(const char *what)
+{
+	uint8_t b[32];
+	char line[96];
+	int i, n;
+	if (partition_read("misc", 2048, b, sizeof(b)) != (ssize_t)sizeof(b)) {
+		fastboot_info("misc read failed");
+		return;
+	}
+	for (n = 0; n < 32; n += 16) {	/* fastboot INFO lines are short: 16 bytes each */
+		int m = snprintf(line, sizeof(line), "%s+%d:", what, n);
+		for (i = n; i < n + 16; i++)
+			m += snprintf(line + m, sizeof(line) - m, "%02x", b[i]);
+		fastboot_info(line);
+	}
+}
+
+static void cmd_arqos_slot(const char *arg, void *data, unsigned sz)
+{
+	extern int bootctrl_keep_active_slot(void);
+	char line[48];
+	int r;
+	(void)arg; (void)data; (void)sz;
+	dump_misc("before");
+	r = bootctrl_keep_active_slot();
+	snprintf(line, sizeof(line), "keep returned %d", r);
+	fastboot_info(line);
+	dump_misc("after");
+	fastboot_okay("");
+}
+
 /* oem arqos-mark:N: writes step N as a boot would, to test that the record survives a reset */
 static void cmd_arqos_mark(const char *arg, void *data, unsigned sz)
 {
@@ -638,4 +670,5 @@ void arqos_register_cmds(void)
 	fastboot_register("oem arqos", cmd_arqos, 1, 0);
 	fastboot_register("oem arqos-log", cmd_arqos_log, 1, 0);
 	fastboot_register("oem arqos-mark", cmd_arqos_mark, 1, 0);
+	fastboot_register("oem arqos-slot", cmd_arqos_slot, 1, 0);
 }

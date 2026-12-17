@@ -431,6 +431,52 @@ int increase_tries_remaining(void)
  * bootable; the preloader then never moves to it (slot b holds the stock LK and Android, gone).
  * The record is written only when it changes.
  */
+/*
+ * AOSP's struct bootloader_control at misc + 2048 ("BCAB"), which the Pocket Advance's preloader
+ * reads: slot_suffix[4], magic, version, nb_slot/recovery/merge bits, a reserved byte,
+ * slot_info[4] of 2 bytes (priority:4 tries_remaining:3 successful_boot:1, then flags), reserved,
+ * crc32_le over the first 28 bytes. Written only when its CRC checks and something changes.
+ */
+static uint32_t bcab_crc32(const uint8_t *p, uint32_t n)
+{
+	uint32_t c = 0xffffffffu;
+	int k;
+	while (n--) {
+		c ^= *p++;
+		for (k = 0; k < 8; k++)
+			c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+	}
+	return ~c;
+}
+
+static int keep_bcab(int slot)
+{
+	uint8_t r[32];
+	uint32_t crc;
+	uint8_t keep = 0x0f | (7u << 4) | 0x80;	/* priority 15, 7 tries, successful */
+
+	if (partition_read(BOOTCTR_PARTITION, (off_t)OFFSETOF_SLOT_SUFFIX, r, sizeof(r)) != (ssize_t)sizeof(r))
+		return -2;
+	if (memcmp(r + 4, "BCAB", 4) != 0 || r[8] != 1)
+		return -3;
+	memcpy(&crc, r + 28, 4);
+	if (crc != bcab_crc32(r, 28))
+		return -4;
+	if (r[12 + 2 * slot] == keep && r[12 + 2 * !slot] == 0 && r[0] == '_' && r[1] == suffix[slot][1])
+		return 0;
+	r[12 + 2 * slot] = keep;
+	r[12 + 2 * !slot] = 0;		/* the other slot: priority 0, no tries, not successful */
+	r[0] = '_';
+	r[1] = suffix[slot][1];
+	crc = bcab_crc32(r, 28);
+	memcpy(r + 28, &crc, 4);
+	if (partition_write(BOOTCTR_PARTITION, (off_t)OFFSETOF_SLOT_SUFFIX, r, sizeof(r)) != (ssize_t)sizeof(r))
+		return -5;
+	metadata_read = 0;
+	pal_log_err("[LK] slot %s kept (bootloader_control): the other slot not bootable\n", suffix[slot]);
+	return 1;
+}
+
 int bootctrl_keep_active_slot(void)
 {
 	AvbABData metadata;
@@ -443,7 +489,7 @@ int bootctrl_keep_active_slot(void)
 	if (read_write_partition_info(&metadata, READ_PARTITION) < 0)
 		return -1;
 	if (memcmp(metadata.magic, AVB_AB_MAGIC, AVB_AB_MAGIC_LEN) != 0)
-		return -1;	/* not the AVB record: left alone */
+		return keep_bcab(slot);	/* the Pocket Advance's misc holds AOSP's bootloader_control */
 	a = &metadata.slots[slot];
 	b = &metadata.slots[!slot];
 	if (a->priority == AVB_AB_MAX_PRIORITY && a->tries_remaining == AVB_AB_MAX_TRIES_REMAINING &&
