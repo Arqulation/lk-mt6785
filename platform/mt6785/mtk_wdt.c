@@ -347,6 +347,18 @@ static void mtk_wdt_mark_stage(unsigned int stage)
  */
 #define IS_POWER_ON_RESET   (0x1<<2)
 #define RGU_TRIGGER_RESET_MASK  (0x1<<2)
+/*
+ * arqOS loader: the watchdog in plain reset mode (no interrupt to ATF first), sec seconds, for the
+ * hand-off to an arqOS kernel. A kernel that stops before its own watchdog driver feeds it resets
+ * the console, which keeps DRAM: the next LK finds how far the boot got, and the kernel's log.
+ */
+void mtk_wdt_arm_reset(unsigned int sec)
+{
+	mtk_wdt_set_time_out_value(sec);
+	mtk_wdt_mode_config(FALSE, FALSE, TRUE, FALSE, TRUE);
+	mtk_wdt_restart();
+}
+
 void mtk_wdt_init(void)
 {
 	unsigned int tmp;
@@ -512,6 +524,8 @@ void rgu_release_rg_mcu_pwr_iso_dis(void)
 }
 
 #else
+void mtk_wdt_arm_reset(unsigned int sec) { (void)sec; }
+
 void mtk_wdt_init(void)
 {
 	WDTLOG("WDT Dummy init called\n");

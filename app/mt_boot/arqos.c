@@ -29,7 +29,10 @@
 #include <platform.h>
 #include <target.h>
 #include <arch/arm/mmu.h>
+#include <arch/ops.h>
 #include <platform/boot_mode.h>
+#include <platform/mt_reg_base.h>
+#include <platform/mt_typedefs.h>
 #include <platform/mtk_wdt.h>
 #include <platform/memory_layout.h>
 
@@ -57,6 +60,128 @@ extern int arqos_disp_handover(uint64_t *pa, uint32_t *size, uint32_t *w, uint32
  * answers with this.
  */
 static char s_status[128] = "arqos: nothing tried since power on";
+
+/* ---------------------------------------------------------------- after a failed boot
+ *
+ * How far an arqOS boot got, in the watchdog proof DRAM page Gamma's black box uses
+ * (ayaneo_blackbox.c: the last 4 KB of the pstore carve-out, which keeps its content over a
+ * watchdog or warm reset). Its records sit at +0x000 and +0x200 and its guard at +0xF00; this
+ * one sits at +0x400. A boot that resets the console with the record still there comes back to
+ * fastboot rather than Android, so the kernel's log in ramoops survives to be read.
+ */
+#define ARQOS_RAM		0x4D0EF400u
+#define ARQOS_RAM_MAGIC		0x53515241u	/* "ARQS" */
+#define KMSG_BASE		0x4D0A0000u	/* ramoops' console zone, as the stock tree and arqOS's place it */
+#define KMSG_SIZE		0x40000u
+#define RAMOOPS_SIG		0x43474244u	/* "DBGC" */
+
+struct arqos_rec {
+	unsigned int magic, step, check, boots;
+};
+
+static const char *const s_steps[] = {
+	"none", "image accepted", "boot image described", "device tree opened", "initramfs in place",
+	"framebuffer handed over", "command line built", "boot_linux called", "jumped to the kernel",
+	"?", "kernel decompressed and placed", "dconfig overlay", "load_images", "memory nodes",
+	"atag cmdline", "bootargs set", "mblock reserved", "fdt packed", "before platform_uninit",
+	"after platform_uninit", "mmu off",
+};
+static int s_ram_mapped;
+static struct arqos_rec s_last;		/* the record the boot before this one left, if any */
+
+static volatile struct arqos_rec *arqos_rec(void)
+{
+	extern int arch_mmu_map(uint64_t paddr, vaddr_t vaddr, uint flags, uint count);
+	if (!s_ram_mapped) {
+		/* the black box may have mapped this page already; either way it is mapped after */
+		arch_mmu_map((uint64_t)(ARQOS_RAM & ~0xFFFu), (vaddr_t)(ARQOS_RAM & ~0xFFFu),
+			     MMU_MEMORY_TYPE_NORMAL_WRITE_BACK | MMU_MEMORY_AP_P_RW_U_NA, 0x1000u);
+		s_ram_mapped = 1;
+	}
+	return (volatile struct arqos_rec *)ARQOS_RAM;
+}
+
+/* Marks a step of the boot. With the MMU off (just before the jump) the page is written directly. */
+void arqos_step(unsigned int step)
+{
+	extern void arch_clean_cache_range(addr_t start, size_t len);
+	volatile struct arqos_rec *r = arqos_rec();
+	r->magic = ARQOS_RAM_MAGIC;
+	r->step = step;
+	r->check = ~step;
+	arch_clean_cache_range((addr_t)ARQOS_RAM, sizeof(*r));
+}
+
+/* the same, from boot_linux_fdt after the MMU and caches are off: physical addresses */
+void arqos_step_mmu_off(unsigned int step)
+{
+	volatile struct arqos_rec *r = (volatile struct arqos_rec *)ARQOS_RAM;
+	if (r->magic != ARQOS_RAM_MAGIC)
+		return;		/* not an arqOS boot */
+	r->step = step;
+	r->check = ~step;
+}
+
+/*
+ * Early in every boot: 1 when the boot before was an arqOS boot that ended in a reset rather than
+ * a clean power off (the record is still in DRAM). The record is cleared, so the next power on
+ * boots as usual.
+ */
+int arqos_previous_boot_failed(void)
+{
+	volatile struct arqos_rec *r = arqos_rec();
+	if (r->magic != ARQOS_RAM_MAGIC || r->check != ~r->step)
+		return 0;
+	s_last.magic = ARQOS_RAM_MAGIC;
+	s_last.step = r->step;
+	r->magic = 0;
+	{
+		extern void arch_clean_cache_range(addr_t start, size_t len);
+		arch_clean_cache_range((addr_t)ARQOS_RAM, sizeof(*r));
+	}
+	return 1;
+}
+
+/*
+ * Where the kernel runs. MediaTek's LK decompresses the kernel to LK_KERNEL_64_BASE (0x40080000)
+ * and enters it there, which suits a kernel with the old text_offset of 0x80000. Linux since 5.8
+ * has text_offset 0 and asks (header flags bit 3) for a 2 MB aligned base: at 0x40080000 it
+ * stops in its first page table set up, before any console. For an arqOS boot the decompressed
+ * Image is moved up to text_offset past the next 2 MB boundary (0x40200000), well below the LK
+ * itself (0x41E00000), and entered there. Called by boot_linux_fdt after the decompression.
+ */
+static int s_booting;
+
+void arqos_mark(unsigned int step)
+{
+	if (s_booting)
+		arqos_step(step);
+}
+
+void *arqos_kernel_entry(void *kernel)
+{
+	const uint8_t *h = kernel;
+	uint64_t text_offset, image_size;
+	uint32_t at = (uint32_t)kernel, to;
+
+	if (!s_booting)
+		return kernel;
+	if (h[0x38] != 'A' || h[0x39] != 'R' || h[0x3a] != 'M' || h[0x3b] != 0x64)
+		return kernel;		/* not an arm64 Image header */
+	memcpy(&text_offset, h + 8, 8);
+	memcpy(&image_size, h + 16, 8);
+	to = ((at + 0x1FFFFFu) & ~0x1FFFFFu) + (uint32_t)text_offset;
+	if (to == at || at % 0x200000u == (uint32_t)text_offset)
+		return kernel;		/* already where it wants to be */
+	if (!image_size || image_size > KERNEL_DECOMPRESS_SIZE ||
+	    to + image_size > LK_KERNEL_64_BASE + LK_KERNEL_64_MAX_SIZE)
+		panic("[arqOS] kernel image_size 0x%llx: no room to align it\n", image_size);
+	memmove((void *)to, kernel, (size_t)image_size);
+	arch_clean_invalidate_cache_range((addr_t)to, (size_t)image_size);
+	dprintf(CRITICAL, "[arqOS] kernel moved 0x%x -> 0x%x (text_offset 0x%llx)\n", at, to,
+		text_offset);
+	return (void *)to;
+}
 
 static void status(const char *what, const char *detail)
 {
@@ -175,6 +300,7 @@ int arqos_boot_image(void *img, uint32_t size)
 		return -1;
 	}
 	dprintf(CRITICAL, "[arqOS] starting %s\n", (const char *)h->cmdline);
+	arqos_step(1);
 	g_boot_mode = NORMAL_BOOT;
 
 	/* header, kernel and device tree places, the 64-bit bootopt, the kernel's mblock regions */
@@ -182,6 +308,7 @@ int arqos_boot_image(void *img, uint32_t size)
 	    get_kernel_real_sz() != h->kernel_sz)
 		panic("[arqOS] another boot image was described first\n");
 	set_bootimg_loaded((uint32_t)img);
+	arqos_step(2);
 
 	kernel = get_kernel_target_addr();
 	ramdisk = get_ramdisk_target_addr();
@@ -194,6 +321,7 @@ int arqos_boot_image(void *img, uint32_t size)
 	ret = fdt_open_into(fdt, fdt, DTB_MAX_SIZE);
 	if (ret)
 		panic("[arqOS] device tree: %s\n", fdt_strerror(ret));
+	arqos_step(3);
 
 #ifdef MTK_3LEVEL_PAGETABLE
 	arch_mmu_map((uint64_t)ramdisk, (uint32_t)ramdisk,
@@ -201,14 +329,31 @@ int arqos_boot_image(void *img, uint32_t size)
 		     ROUNDUP(LK_RAMDISK_MAX_SIZE, PAGE_SIZE));
 #endif
 	memcpy((void *)ramdisk, (void *)get_ramdisk_addr(), ramdisk_sz);
+	arqos_step(4);
 
 	arqos_fill_framebuffer(fdt);
+	arqos_step(5);
 
-	/* the command line: the image's, after whatever the LK has gathered so far */
+	/* the command line: the image's, after whatever the LK has gathered so far. bootargs_init
+	 * asserts /chosen has a bootargs property, as the stock tree does: one is added if not. */
+	{
+		int chosen = fdt_path_offset(fdt, "/chosen");
+		if (chosen < 0)
+			chosen = fdt_add_subnode(fdt, 0, "chosen");
+		if (chosen < 0 || (!fdt_getprop(fdt, chosen, "bootargs", NULL) &&
+				   fdt_setprop_string(fdt, chosen, "bootargs", "")))
+			panic("[arqOS] device tree: no /chosen bootargs\n");
+	}
 	bootargs_init(fdt);
 	cmdline_append(get_cmdline());
+	arqos_step(6);
 
-	mtk_wdt_restart();
+	{	/* armed whatever fastboot left it as: a stuck kernel comes back to the LK */
+		extern void mtk_wdt_arm_reset(unsigned int sec);
+		mtk_wdt_arm_reset(30);
+	}
+	s_booting = 1;
+	arqos_step(7);
 	boot_linux((void *)kernel, (unsigned *)tags, board_machtype(), (void *)ramdisk, ramdisk_sz);
 	panic("[arqOS] boot_linux returned\n");
 	return -1;
@@ -314,10 +459,116 @@ static void cmd_arqos(const char *arg, void *data, unsigned sz)
 {
 	(void)arg; (void)data; (void)sz;
 	fastboot_info(s_status);
+	if (s_last.magic) {
+		char line[64];
+		snprintf(line, sizeof(line), "last arqOS boot reset the console after step %u:",
+			 s_last.step);
+		fastboot_info(line);
+		snprintf(line, sizeof(line), "  %s",
+			 s_last.step < sizeof(s_steps) / sizeof(s_steps[0]) ? s_steps[s_last.step] : "?");
+		fastboot_info(line);
+		fastboot_info("its kernel log, if it reached ramoops: oem arqos-log");
+	}
+	{
+		char line[64];
+		volatile struct arqos_rec *r = arqos_rec();
+		snprintf(line, sizeof(line), "dram record now: %08x %08x %08x", r->magic, r->step,
+			 r->check);
+		fastboot_info(line);
+	}
+	fastboot_okay("");
+}
+
+/* oem arqos-mark:N: writes step N as a boot would, to test that the record survives a reset */
+static void cmd_arqos_mark(const char *arg, void *data, unsigned sz)
+{
+	(void)data; (void)sz;
+	arqos_step(arg && *arg == ':' ? (unsigned int)atoi(arg + 1) : 1u);
+	fastboot_info("marked: now reboot (or reboot-bootloader) and run oem arqos");
+	fastboot_okay("");
+}
+
+/* text in lines short enough for a fastboot INFO reply */
+static void emit_text(const char *p, unsigned int n, unsigned int width)
+{
+	char line[64];
+	unsigned int i, k = 0;
+	for (i = 0; i < n; i++) {
+		char c = p[i];
+		if (c == '\r')
+			continue;
+		if (c == '\n' || k == width) {
+			line[k] = '\0';
+			fastboot_info(line);
+			k = 0;
+			if (c == '\n')
+				continue;
+		}
+		line[k++] = (c >= 32 && c < 127) ? c : '.';
+	}
+	if (k) {
+		line[k] = '\0';
+		fastboot_info(line);
+	}
+}
+
+/*
+ * oem arqos-log[:KB]: the kernel console ramoops kept from the boot before (persistent_ram_buffer:
+ * signature, start, size, then the text), its last KB kilobytes (16 when not given), after Gamma's
+ * boot_trace_dump_kmsg.
+ */
+static void cmd_arqos_log(const char *arg, void *data, unsigned sz)
+{
+	extern int arch_mmu_map(uint64_t paddr, vaddr_t vaddr, uint flags, uint count);
+	static int mapped;
+	const volatile unsigned int *h = (const volatile unsigned int *)KMSG_BASE;
+	const char *text = (const char *)(KMSG_BASE + 12);
+	unsigned int start, size, cap = KMSG_SIZE - 12, want = 16 * 1024;
+	(void)data; (void)sz;
+
+	if (arg && *arg == ':') {
+		want = (unsigned int)atoi(arg + 1) * 1024u;
+		if (!want || want > cap)
+			want = cap;
+	}
+	if (!mapped) {
+		if (arch_mmu_map((uint64_t)KMSG_BASE, (vaddr_t)KMSG_BASE,
+				 MMU_MEMORY_TYPE_NORMAL | MMU_MEMORY_AP_P_RW_U_NA, KMSG_SIZE) != 0) {
+			fastboot_fail("cannot map the ramoops console");
+			return;
+		}
+		mapped = 1;
+	}
+	if (h[0] != RAMOOPS_SIG) {
+		fastboot_info("no kernel console in ramoops: the kernel never got that far");
+		fastboot_okay("");
+		return;
+	}
+	start = h[1];
+	size = h[2];
+	if (start > cap || size > cap) {
+		fastboot_fail("ramoops console header out of range");
+		return;
+	}
+	if (size == cap) {	/* full: the oldest text starts at start */
+		if (want <= start) {
+			emit_text(text + start - want, want, 58);
+		} else {
+			unsigned int tail = want - start;
+			emit_text(text + cap - tail, tail, 58);
+			emit_text(text, start, 58);
+		}
+	} else {
+		unsigned int from = size > want ? size - want : 0;
+		emit_text(text + from, size - from, 58);
+	}
 	fastboot_okay("");
 }
 
 void arqos_register_cmds(void)
 {
+	/* commands are matched by prefix, the last registered first: the longer names after */
 	fastboot_register("oem arqos", cmd_arqos, 1, 0);
+	fastboot_register("oem arqos-log", cmd_arqos_log, 1, 0);
+	fastboot_register("oem arqos-mark", cmd_arqos_mark, 1, 0);
 }

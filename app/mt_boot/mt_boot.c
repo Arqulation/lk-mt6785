@@ -554,6 +554,13 @@ static void update_mblock_info_to_gz(void)
 
 #ifdef DEVICE_TREE_SUPPORT
 
+#if defined(ARQOS_LOADER)
+extern void arqos_mark(unsigned int step);
+#define ARQOS_MARK(n) arqos_mark(n)
+#else
+#define ARQOS_MARK(n) do { } while (0)
+#endif
+
 void lk_jump64(u32 addr, u32 arg1, u32 arg2, u32 arg3)
 {
 	pal_log_err("\n[LK]jump to K64 0x%x\n", addr);
@@ -814,6 +821,13 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 				      (int)decompress_outbuf_size)) {
 			panic("decompress kernel image fail!!!\n");
 		}
+#if defined(ARQOS_LOADER)
+		{	/* arqos.c: an arqOS kernel runs from a 2 MB aligned base */
+			extern void *arqos_kernel_entry(void *kernel);
+			entry = arqos_kernel_entry(kernel_target_addr);
+		}
+		ARQOS_MARK(10);
+#endif
 	} else {
 		pal_log_info("32 bits kernel\n");
 		zimage_size = get_kernel_real_sz();
@@ -827,6 +841,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 	if (dtb_dconfig_overlay(fdt) == FALSE) {
 		panic("dconfig DT overlay failed, system not bootable\n");
 	}
+	ARQOS_MARK(11);
 
 	extern int target_fdt_jtag(void *fdt)__attribute__((weak));
 	if (target_fdt_jtag)
@@ -841,6 +856,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 		target_fdt_cpus(fdt);
 
 	load_images(g_boot_mode);
+	ARQOS_MARK(12);
 
 #ifdef MTK_SECURITY_ANTI_ROLLBACK
 #ifdef MTK_OTP_FRAMEWORK_V2
@@ -975,6 +991,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 	}
 #ifdef MBLOCK_LIB_SUPPORT
 	ret = fdt_memory_append(fdt);
+	ARQOS_MARK(13);
 	if (ret) {
 		assert(0);
 		return FALSE;
@@ -1464,6 +1481,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 	ptr = (char *)target_atag_commandline((u8 *)buf, FDT_BUFF_SIZE,
 					      (const char *)cmdline_get());
 	ret = fdt_setprop(fdt, offset, "atag,cmdline", buf, ptr - buf);
+	ARQOS_MARK(14);
 	if (ret) {
 		assert(0);
 		return FALSE;
@@ -1534,6 +1552,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 #endif
 
 	ret = fdt_setprop_string(fdt, offset, "bootargs", (char *)cmdline_get());
+	ARQOS_MARK(15);
 	if (ret) {
 		assert(0);
 		return FALSE;
@@ -1563,6 +1582,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 	}
 
 	ret = mblock_reserved_append(fdt);
+	ARQOS_MARK(16);
 	if (ret) {
 		assert(0);
 		return FALSE;
@@ -1617,6 +1637,7 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 	}
 #endif
 	ret = fdt_pack(fdt);
+	ARQOS_MARK(17);
 	if (ret) {
 		assert(0);
 		return FALSE;
@@ -1717,15 +1738,20 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 		pal_log_err("[TRACE] watchdog armed for the hand-off to the kernel\n");
 	}
 #endif
+	ARQOS_MARK(18);
 	enter_critical_section();
 	/* do any platform specific cleanup before kernel entry */
 	platform_uninit();
+	ARQOS_MARK(19);
 #ifdef HAVE_CACHE_PL310
 	l2_disable();
 #endif
 
 	arch_disable_cache(UCACHE);
 	arch_disable_mmu();
+#if defined(ARQOS_LOADER)
+	{ extern void arqos_step_mmu_off(unsigned int step); arqos_step_mmu_off(20); }
+#endif
 
 #ifndef MACH_FPGA
 	extern void platform_sec_post_init(void)__attribute__((weak));
@@ -1787,6 +1813,12 @@ int boot_linux_fdt(void *kernel, unsigned *tags,
 		extern void boot_trace_guard_stop(void);
 		boot_trace_guard_stop();
 		boot_trace_mark(0x8u);
+	}
+#endif
+#if defined(ARQOS_LOADER)
+	{	/* arqos.c: an arqOS boot got as far as the kernel (the MMU is off: written directly) */
+		extern void arqos_step_mmu_off(unsigned int step);
+		arqos_step_mmu_off(8);
 	}
 #endif
 	if (g_is_64bit_kernel) {
@@ -1902,6 +1934,14 @@ int boot_linux_from_storage(void)
 			}
 		}
 #if defined(ARQOS_LOADER)
+		{	/* an arqOS boot that reset the console: fastboot, so its log can be read */
+			extern int arqos_previous_boot_failed(void);
+			if (arqos_previous_boot_failed()) {
+				dprintf(CRITICAL, "[KPA] the last arqOS boot reset the console: fastboot\n");
+				g_boot_mode = FASTBOOT;
+				kpa_arqos = 0;
+			}
+		}
 		if (kpa_arqos) {
 			/* arqos.c; it returns only when the card has no image it can start, and the boot
 			 * goes on to the menu as if the buttons had not been held */
@@ -1909,7 +1949,11 @@ int boot_linux_from_storage(void)
 			arqos_boot_from_sd();
 		}
 #endif
-		if (g_boot_mode != FASTBOOT && !kpa_skip_emu && ayaneo_gba_sd_boot() >= 0)
+		if (g_boot_mode == FASTBOOT) {	/* SELECT + START + R, or a failed arqOS boot */
+			extern void kpa_fastboot_now(void);
+			kpa_fastboot_now();	/* does not return */
+		}
+		if (!kpa_skip_emu && ayaneo_gba_sd_boot() >= 0)
 #elif defined(KONKR_BLOCK)
 		/* The Konkr Pocket Block, the same combos with its own pins (active low, pulled up as the
 		 * stock DT leaves them): SELECT + START (GPIO24 + GPIO7) held while the LK starts boots
@@ -2349,6 +2393,36 @@ void boot_trace_rescue_fastboot(void)
 	dprintf(CRITICAL, "[TRACE] rescue fastboot starting USB\n");
 	LED_STAGE(7);	/* 7 blinks, then white: rescue fastboot is coming up on USB */
 	udc_start();	/* serves USB from here on (on MUSB it does not return) */
+	for (;;)
+		thread_sleep(1000);
+}
+#endif
+
+#if defined(KONKR_KPA)
+/*
+ * Fastboot from inside boot_linux_from_storage(), where the power on buttons are read: setting
+ * g_boot_mode there is too late for mt_boot_init()'s own fastboot test, and the boot went on to
+ * Android. Brings fastboot up the way the fastboot: path does and waits; `fastboot reboot`
+ * starts a normal boot again. Like a trace build's rescue fastboot it gives the A/B slot its try
+ * back, since a boot that stays here is never marked successful by Android.
+ */
+void kpa_fastboot_now(void)
+{
+	g_boot_mode = FASTBOOT;
+	mtk_wdt_disable();
+#ifdef MTK_AB_OTA_UPDATER
+	if (increase_tries_remaining() != 0)
+		dprintf(CRITICAL, "[KPA] giving the slot its try back failed\n");
+#endif
+	{	/* the charger's watchdog off, as the normal fastboot has it */
+		extern int rt9467_wdt_off_early(void) __attribute__((weak));
+		if (rt9467_wdt_off_early)
+			rt9467_wdt_off_early();
+	}
+	target_fastboot_init();
+	udc_init(&surf_udc_device);
+	fastboot_init(target_get_scratch_address(), target_get_max_flash_size());
+	udc_start();	/* serves USB from here on */
 	for (;;)
 		thread_sleep(1000);
 }
