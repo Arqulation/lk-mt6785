@@ -1948,8 +1948,10 @@ int boot_linux_from_storage(void)
 			extern int arqos_boot_from_sd(void);
 			arqos_boot_from_sd();
 		}
-		if (g_boot_mode != FASTBOOT && !kpa_skip_emu) {
-			/* no buttons: arqOS from the eMMC when boot_a holds it (arqos.c) */
+		if (g_boot_mode != FASTBOOT && !kpa_skip_emu && !kpa_arqos) {
+			/* no buttons: arqOS from the eMMC when boot_a holds it (arqos.c). SELECT + START
+			 * + L with no arqOS image on the card skips it: GammaOS Pico's menu runs from the
+			 * card instead (its Wi-Fi and Bluetooth among the bootloader commands) */
 			extern int arqos_boot_from_emmc(void);
 			arqos_boot_from_emmc();
 		}
