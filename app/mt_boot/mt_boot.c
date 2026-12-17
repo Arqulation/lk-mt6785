@@ -1948,6 +1948,11 @@ int boot_linux_from_storage(void)
 			extern int arqos_boot_from_sd(void);
 			arqos_boot_from_sd();
 		}
+		if (g_boot_mode != FASTBOOT && !kpa_skip_emu) {
+			/* no buttons: arqOS from the eMMC when boot_a holds it (arqos.c) */
+			extern int arqos_boot_from_emmc(void);
+			arqos_boot_from_emmc();
+		}
 #endif
 		if (g_boot_mode == FASTBOOT) {	/* SELECT + START + R, or a failed arqOS boot */
 			extern void kpa_fastboot_now(void);

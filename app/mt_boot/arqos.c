@@ -30,6 +30,7 @@
 #include <target.h>
 #include <arch/arm/mmu.h>
 #include <arch/ops.h>
+#include <part_interface.h>
 #include <platform/boot_mode.h>
 #include <platform/mt_reg_base.h>
 #include <platform/mt_typedefs.h>
@@ -127,19 +128,85 @@ void arqos_step_mmu_off(unsigned int step)
  * a clean power off (the record is still in DRAM). The record is cleared, so the next power on
  * boots as usual.
  */
+static void status(const char *what, const char *detail);
+int arqos_boot_image(void *img, uint32_t size);
+const char *arqos_check_image(const void *img, uint32_t size);
+int arqos_image_marked(const void *img, uint32_t size);
+
 int arqos_previous_boot_failed(void)
 {
 	volatile struct arqos_rec *r = arqos_rec();
+	unsigned int rgu = DRV_Reg32(MTK_WDT_STATUS);
+	unsigned int step;
+
 	if (r->magic != ARQOS_RAM_MAGIC || r->check != ~r->step)
 		return 0;
-	s_last.magic = ARQOS_RAM_MAGIC;
-	s_last.step = r->step;
+	step = r->step;
 	r->magic = 0;
 	{
 		extern void arch_clean_cache_range(addr_t start, size_t len);
 		arch_clean_cache_range((addr_t)ARQOS_RAM, sizeof(*r));
 	}
+	/* The kernel was entered and the reset was the kernel's own (a reboot, or a panic with
+	 * panic=5): a normal boot. Only the watchdog running out, or a reset before the kernel was
+	 * entered, means the boot failed. */
+	if (step == 8 && !(rgu & MTK_WDT_STATUS_HWWDT_RST)) {
+		dprintf(CRITICAL, "[arqOS] the kernel rebooted (rgu status 0x%x)\n", rgu);
+		return 0;
+	}
+	s_last.magic = ARQOS_RAM_MAGIC;
+	s_last.step = step;
 	return 1;
+}
+
+/*
+ * No buttons held: arqOS from the eMMC, when the active slot's boot partition holds an arqOS image.
+ * Returns when it does not (the boot goes on as before: Android, or the card's GBA menu), or when
+ * the image is refused.
+ */
+int arqos_boot_from_emmc(void)
+{
+	extern const char *get_suffix(void);
+	extern int bootctrl_keep_active_slot(void);
+	extern void ayaneo_emu_boot_abandoned(void);
+	uint8_t *dst = target_get_scratch_address();
+	const struct bootimg_hdr *h;
+	char part[16];
+	const char *why;
+	uint64_t total;
+	uint32_t page;
+
+	snprintf(part, sizeof(part), "boot%s", get_suffix());
+	if (partition_read(part, 0, dst, 16384) != 16384)
+		return -1;
+	if (!arqos_image_marked(dst, 16384))
+		return -1;		/* Android's, or empty: not ours */
+	h = (const struct bootimg_hdr *)dst;
+	page = h->page_sz;
+	if (page < 2048 || page > 16384 || (page & (page - 1))) {
+		status(part, "bad page size");
+		return -1;
+	}
+	total = (uint64_t)page + ALIGN_UP((uint64_t)h->kernel_sz, page) +
+		ALIGN_UP((uint64_t)h->ramdisk_sz, page) + ALIGN_UP((uint64_t)h->dtb_size, page);
+	if (total > SCRATCH_SIZE) {
+		status(part, "image too large");
+		return -1;
+	}
+	if (partition_read(part, 0, dst, (size_t)total) != (ssize_t)total) {
+		status(part, "could not be read");
+		return -1;
+	}
+	why = arqos_check_image(dst, (uint32_t)total);
+	if (why) {
+		status("image refused", why);
+		return -1;
+	}
+	dprintf(CRITICAL, "[arqOS] booting from %s\n", part);
+	if (bootctrl_keep_active_slot() != 0)
+		dprintf(CRITICAL, "[arqOS] could not keep the slot\n");
+	ayaneo_emu_boot_abandoned();
+	return arqos_boot_image(dst, (uint32_t)total);
 }
 
 /*

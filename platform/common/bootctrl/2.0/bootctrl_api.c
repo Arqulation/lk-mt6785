@@ -424,3 +424,37 @@ int increase_tries_remaining(void)
 
 	return 0;
 }
+
+/*
+ * arqOS on the eMMC (app/mt_boot/arqos.c): nothing marks a boot successful there, so every arqOS
+ * boot from the eMMC keeps the active slot successful with every try, and the other slot not
+ * bootable; the preloader then never moves to it (slot b holds the stock LK and Android, gone).
+ * The record is written only when it changes.
+ */
+int bootctrl_keep_active_slot(void)
+{
+	AvbABData metadata;
+	AvbABSlotData *a, *b;
+	int slot;
+
+	slot = check_suffix_with_slot(get_suffix());
+	if (slot == -1)
+		return -1;
+	if (read_write_partition_info(&metadata, READ_PARTITION) < 0)
+		return -1;
+	if (memcmp(metadata.magic, AVB_AB_MAGIC, AVB_AB_MAGIC_LEN) != 0)
+		return -1;	/* not the AVB record: left alone */
+	a = &metadata.slots[slot];
+	b = &metadata.slots[!slot];
+	if (a->priority == AVB_AB_MAX_PRIORITY && a->tries_remaining == AVB_AB_MAX_TRIES_REMAINING &&
+	    a->successful_boot && !b->priority && !b->tries_remaining && !b->successful_boot)
+		return 0;
+	a->priority = AVB_AB_MAX_PRIORITY;
+	a->tries_remaining = AVB_AB_MAX_TRIES_REMAINING;
+	a->successful_boot = 1;
+	b->priority = 0;
+	b->tries_remaining = 0;
+	b->successful_boot = 0;
+	pal_log_err("[LK] slot %s kept: successful, the other slot not bootable\n", suffix[slot]);
+	return read_write_partition_info(&metadata, WRITE_PARTITION) < 0 ? -1 : 0;
+}

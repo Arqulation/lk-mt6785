@@ -1190,6 +1190,12 @@ void cmd_erase_mmc(const char *arg, void *data, unsigned sz)
 				return;
 			}
 
+#if defined(ARQOS_LOADER)
+			/* arqOS replaces Android on the eMMC: Android's partitions may be erased on this
+			 * locked console, as fastboot downloads already may (cmd_download above) */
+			if (!strcmp(arg, "super") || !strcmp(arg, "userdata") || !strcmp(arg, "metadata"))
+				permitted = 1;
+#endif
 			if (0 == permitted) {
 				snprintf(msg, sizeof(msg), "format for partition '%s' is not allowed\n", arg);
 				fastboot_fail(msg);
